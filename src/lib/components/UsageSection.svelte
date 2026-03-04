@@ -13,105 +13,102 @@
   let { title, percent, resetTime, color, timeElapsedPercent }: Props = $props();
 </script>
 
-<div class="usage-section">
-  <div class="section-header">
-    <span class="section-title">{title}</span>
-    <span class="reset-time">Resets: {resetTime}</span>
+<div class="section">
+  <div class="section-head">
+    <span class="title">{title}</span>
+    <span class="reset">{resetTime}</span>
   </div>
   <UsageBar {percent} {color} />
   {#if timeElapsedPercent !== undefined}
-    <div class="time-bar-container">
-      <div class="time-bar">
+    <div class="time-row">
+      <span class="time-pct">{timeElapsedPercent}%</span>
+      <div class="time-track">
         <div
-          class="time-bar-fill"
+          class="time-fill"
           style="width: {Math.min(timeElapsedPercent, 100)}%;"
         ></div>
       </div>
-      <span class="time-label">{timeElapsedPercent}%</span>
     </div>
   {/if}
 </div>
 
 <style>
-  .usage-section {
-    padding: 12px 0;
-    border-bottom: 1px solid #3f3f46;
+  .section {
+    padding: 14px 0;
+    border-bottom: 1px solid #222225;
   }
 
-  .usage-section:last-child {
+  .section:last-child {
     border-bottom: none;
   }
 
-  .section-header {
+  .section-head {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
+    align-items: baseline;
+    margin-bottom: 10px;
   }
 
-  .section-title {
-    font-size: 13px;
-    font-weight: 500;
-    color: #fafafa;
+  .title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e4e4e7;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
   }
 
-  .reset-time {
+  .reset {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
     font-size: 11px;
-    color: #a1a1aa;
+    color: #6b6b70;
   }
 
-  .time-bar-container {
+  .time-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 6px;
+    gap: 10px;
+    margin-top: 8px;
   }
 
-  .time-bar {
-    flex: 1;
-    height: 6px;
-    background-color: #3f3f46;
-    border-radius: 3px;
-    overflow: hidden;
-  }
-
-  .time-bar-fill {
-    height: 100%;
-    background-color: #6b7280;
-    border-radius: 3px;
-    transition: width 0.3s ease;
-  }
-
-  .time-label {
-    font-size: 10px;
-    color: #6b7280;
-    min-width: 40px;
+  .time-pct {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
+    font-size: 11px;
+    color: #555;
+    min-width: 36px;
     text-align: right;
   }
 
+  .time-track {
+    flex: 1;
+    height: 3px;
+    background-color: #222225;
+    overflow: hidden;
+  }
+
+  .time-fill {
+    height: 100%;
+    background-color: #444;
+    transition: width 0.4s ease-out;
+  }
+
   @media (prefers-color-scheme: light) {
-    .usage-section {
-      border-bottom-color: #e4e4e7;
+    .section {
+      border-bottom-color: #eee;
     }
-
-    .section-title {
-      color: #18181b;
+    .title {
+      color: #1a1a1a;
     }
-
-    .reset-time {
-      color: #71717a;
+    .reset {
+      color: #999;
     }
-
-    .time-bar {
-      background-color: #e4e4e7;
+    .time-track {
+      background-color: #e0e0e0;
     }
-
-    .time-bar-fill {
-      background-color: #9ca3af;
+    .time-fill {
+      background-color: #bbb;
     }
-
-    .time-label {
-      color: #9ca3af;
+    .time-pct {
+      color: #999;
     }
   }
 </style>

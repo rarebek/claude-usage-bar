@@ -78,9 +78,9 @@ export async function updateTrayLabel(label: string): Promise<void> {
   }
 }
 
-export async function updateTrayIcon(color: 'green' | 'orange' | 'red'): Promise<void> {
+export async function updateTrayIcon(percent: number, color: 'green' | 'orange' | 'red'): Promise<void> {
   try {
-    await invoke('update_tray_icon', { color });
+    await invoke('update_tray_icon', { percent, color });
   } catch (err) {
     console.error('Failed to update tray icon:', err);
   }

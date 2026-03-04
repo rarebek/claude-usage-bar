@@ -35,9 +35,7 @@
     isLoggedIn: true,
   });
 
-  // Track if we have successfully loaded data at least once
   let hasLoadedOnce = $state(false);
-  // Track if a refresh is in progress (for showing subtle indicator)
   let isRefreshing = $state(false);
 
   let refreshInterval: ReturnType<typeof setInterval> | null = null;
@@ -55,8 +53,6 @@
   }
 
   async function refresh() {
-    // Only show full loading screen on initial load (no data yet)
-    // Otherwise show subtle refresh indicator
     if (!hasLoadedOnce) {
       usageData.isLoading = true;
     }
@@ -67,13 +63,11 @@
       const result = await fetchUsageData();
 
       if (result.success && result.data) {
-        // Check if session reset happened (reset time changed significantly)
         if (previousResetTime && result.data.sessionResetTime !== previousResetTime) {
           resetNotificationFlags();
         }
         previousResetTime = result.data.sessionResetTime || '';
 
-        // Update usage data
         usageData = {
           ...usageData,
           ...result.data,
@@ -84,18 +78,17 @@
         };
         hasLoadedOnce = true;
 
-        // Update tray
-        const color = getColorForPercent(usageData.sessionPercent);
-        await updateTrayLabel(`${usageData.sessionPercent}%`);
-        await updateTrayIcon(color);
+        const weeklyPct = usageData.weeklyAllModelsPercent;
+        const color = getColorForPercent(weeklyPct);
+        await updateTrayLabel(`${weeklyPct}% weekly`);
+        await updateTrayIcon(weeklyPct, color);
 
-        // Check notifications
         await checkAndNotify(usageData.sessionPercent, usageData.sessionResetTime);
       } else {
         usageData.isLoading = false;
         if (result.isLoggedIn === false) {
           usageData.isLoggedIn = false;
-          usageData.error = 'Not logged in to Claude. Please log in via Safari.';
+          usageData.error = 'Not logged in to Claude.';
           await updateTrayLabel('?');
         } else {
           usageData.error = result.error || 'Failed to fetch usage data';
@@ -114,24 +107,14 @@
   }
 
   onMount(async () => {
-    // Initialize autostart on first run
     await initAutostart();
-
-    // Initial fetch
     await refresh();
-
-    // Set up auto-refresh
     refreshInterval = setInterval(refresh, REFRESH_INTERVAL);
-
-    // Listen for refresh requests from tray menu
     unlistenRefresh = await listenForRefreshRequests(refresh);
-
-    // Listen for login success to auto-refresh
     unlistenLogin = await listenForLoginSuccess(async () => {
       await refresh();
     });
 
-    // Hide window when it loses focus
     const appWindow = getCurrentWindow();
     unlistenFocus = await appWindow.onFocusChanged(({ payload: focused }) => {
       if (!focused) {
@@ -141,48 +124,36 @@
   });
 
   onDestroy(() => {
-    if (refreshInterval) {
-      clearInterval(refreshInterval);
-    }
-    if (unlistenRefresh) {
-      unlistenRefresh();
-    }
-    if (unlistenLogin) {
-      unlistenLogin();
-    }
-    if (unlistenFocus) {
-      unlistenFocus();
-    }
+    if (refreshInterval) clearInterval(refreshInterval);
+    if (unlistenRefresh) unlistenRefresh();
+    if (unlistenLogin) unlistenLogin();
+    if (unlistenFocus) unlistenFocus();
   });
 </script>
 
 <div class="popup">
   <header class="header">
-    <h1>Claude Usage</h1>
+    <span class="brand">Claude Usage</span>
   </header>
 
   <main class="content">
     {#if usageData.isLoading}
-      <div class="loading">
-        <span class="loading-spinner"></span>
-        <span>Loading usage data...</span>
+      <div class="state-msg">
+        <span class="spinner"></span>
+        <span>Loading...</span>
       </div>
     {:else if !usageData.isLoggedIn}
-      <div class="not-logged-in">
-        <span class="info-icon">i</span>
-        <div class="login-content">
-          <span>Please log in to Claude to view usage data.</span>
-          <button class="login-button" onclick={handleLogin}>Sign in to Claude</button>
-        </div>
+      <div class="state-msg">
+        <span>Not logged in.</span>
+        <button class="login-btn" onclick={handleLogin}>Sign in</button>
       </div>
     {:else if usageData.error}
-      <div class="error">
-        <span class="error-icon">!</span>
+      <div class="state-msg error">
         <span>{usageData.error}</span>
       </div>
     {:else}
       <UsageSection
-        title="Current Session"
+        title="Session"
         percent={usageData.sessionPercent}
         resetTime={usageData.sessionResetTime}
         color={getColorForPercent(usageData.sessionPercent)}
@@ -190,67 +161,68 @@
       />
 
       <UsageSection
-        title="Weekly - All Models"
+        title="Weekly / All Models"
         percent={usageData.weeklyAllModelsPercent}
         resetTime={usageData.weeklyAllModelsReset}
         color={getColorForPercent(usageData.weeklyAllModelsPercent)}
       />
 
       <UsageSection
-        title="Weekly - Sonnet Only"
+        title="Weekly / Sonnet"
         percent={usageData.weeklySonnetPercent}
         resetTime={usageData.weeklySonnetReset}
         color={getColorForPercent(usageData.weeklySonnetPercent)}
       />
 
       {#if usageData.extraSpent !== null}
-        <div class="extra-section">
-          <div class="section-header">
-            <span class="section-title">Extra Usage</span>
-            <span class="reset-time">Resets: {usageData.extraReset}</span>
+        <div class="extra">
+          <div class="extra-head">
+            <span class="extra-title">EXTRA USAGE</span>
+            <span class="extra-reset">{usageData.extraReset}</span>
           </div>
-          <div class="extra-details">
+          <div class="extra-rows">
             <div class="extra-row">
               <span class="extra-label">Spent</span>
-              <span class="extra-value">{usageData.extraSpent?.toFixed(2)} / {usageData.extraLimit?.toFixed(2)}</span>
+              <span class="extra-val">${usageData.extraSpent?.toFixed(2)} <span class="dim">/ ${usageData.extraLimit?.toFixed(2)}</span></span>
             </div>
             <div class="extra-row">
               <span class="extra-label">Balance</span>
-              <span class="extra-value balance">{usageData.extraBalance?.toFixed(2)}</span>
+              <span class="extra-val green">${usageData.extraBalance?.toFixed(2)}</span>
             </div>
           </div>
-          <div class="extra-bar-container">
-            <div class="extra-bar">
-              <div
-                class="extra-bar-fill"
-                style="width: {Math.min(usageData.extraPercent ?? 0, 100)}%;"
-              ></div>
+          {#if usageData.extraPercent !== null}
+            <div class="extra-bar-row">
+              <span class="extra-pct">{usageData.extraPercent}%</span>
+              <div class="extra-track">
+                <div class="extra-fill" style="width: {Math.min(usageData.extraPercent ?? 0, 100)}%;"></div>
+              </div>
             </div>
-            <span class="extra-percent">{usageData.extraPercent}%</span>
-          </div>
+          {/if}
         </div>
       {/if}
     {/if}
   </main>
 
-  <footer class="footer">
-    <span class="last-updated">
+  <footer class="foot">
+    <span class="updated">
       {#if isRefreshing}
         Refreshing...
       {:else}
-        Updated: {formatLastUpdated(usageData.lastUpdated)}
+        {formatLastUpdated(usageData.lastUpdated)}
       {/if}
     </span>
-    <div class="footer-actions">
-      <button class="icon-button" class:spinning={isRefreshing} onclick={refresh} title="Refresh" disabled={isRefreshing}>
-        <span class="refresh-icon">&#x21bb;</span>
+    <div class="foot-actions">
+      <button class="foot-btn" class:spin={isRefreshing} onclick={refresh} title="Refresh" disabled={isRefreshing}>
+        &#x21bb;
       </button>
-      <button class="quit-button" onclick={quit}>Quit</button>
+      <button class="foot-btn quit" onclick={quit}>Quit</button>
     </div>
   </footer>
 </div>
 
 <style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
+
   :global(*) {
     margin: 0;
     padding: 0;
@@ -258,162 +230,120 @@
   }
 
   :global(body) {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    font-size: 14px;
-    line-height: 1.4;
-    color: #fafafa;
-    background-color: #18181b;
+    font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #d4d4d8;
+    background-color: #141416;
     -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
   }
 
   .popup {
-    width: 320px;
-    height: 400px;
     display: flex;
     flex-direction: column;
+    height: 100vh;
     overflow: hidden;
   }
 
   .header {
-    padding: 16px;
-    border-bottom: 1px solid #3f3f46;
+    padding: 18px 20px 14px;
   }
 
-  .header h1 {
-    font-size: 16px;
-    font-weight: 600;
-    color: #fafafa;
+  .brand {
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+    letter-spacing: -0.3px;
   }
 
   .content {
     flex: 1;
-    padding: 4px 16px;
+    padding: 0 20px;
     overflow-y: auto;
+    scrollbar-width: none;
   }
 
-  .error {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px;
-    background-color: #7f1d1d;
-    border-radius: 6px;
-    margin-top: 12px;
+  .content::-webkit-scrollbar {
+    display: none;
   }
 
-  .error-icon {
+  /* States */
+  .state-msg {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    background-color: #ef4444;
-    border-radius: 50%;
-    font-size: 12px;
-    font-weight: bold;
-  }
-
-  .loading {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    padding: 40px 12px;
-    color: #a1a1aa;
+    gap: 14px;
+    padding: 40px 16px;
+    color: #71717a;
     font-size: 13px;
+    text-align: center;
   }
 
-  .loading-spinner {
-    width: 20px;
-    height: 20px;
-    border: 2px solid #3f3f46;
-    border-top-color: #a1a1aa;
+  .state-msg.error {
+    color: #f87171;
+  }
+
+  .spinner {
+    width: 16px;
+    height: 16px;
+    border: 2px solid #2a2a2e;
+    border-top-color: #71717a;
     border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+    animation: spin 0.7s linear infinite;
   }
 
   @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+    to { transform: rotate(360deg); }
   }
 
-  .not-logged-in {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px;
-    background-color: #1e3a5f;
-    border-radius: 6px;
-    margin-top: 12px;
-    font-size: 13px;
-  }
-
-  .info-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    background-color: #3b82f6;
-    border-radius: 50%;
-    font-size: 12px;
-    font-weight: bold;
-    color: #ffffff;
-    flex-shrink: 0;
-  }
-
-  .login-content {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .login-button {
-    padding: 8px 16px;
-    background-color: #3b82f6;
+  .login-btn {
+    padding: 8px 20px;
+    background: #fff;
     border: none;
-    border-radius: 6px;
-    color: #ffffff;
-    font-size: 13px;
-    font-weight: 500;
+    color: #141416;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
-    transition: background-color 0.15s ease;
+    letter-spacing: 0.3px;
   }
 
-  .login-button:hover {
-    background-color: #2563eb;
+  .login-btn:hover {
+    background: #e4e4e7;
   }
 
-  .extra-section {
-    padding: 12px 0;
-    border-bottom: 1px solid #3f3f46;
+  /* Extra usage */
+  .extra {
+    padding: 14px 0;
+    border-bottom: 1px solid #222225;
   }
 
-  .section-header {
+  .extra-head {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px;
+    align-items: baseline;
+    margin-bottom: 10px;
   }
 
-  .section-title {
-    font-size: 13px;
-    font-weight: 500;
-    color: #fafafa;
+  .extra-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e4e4e7;
+    letter-spacing: 0.5px;
   }
 
-  .reset-time {
+  .extra-reset {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
     font-size: 11px;
-    color: #a1a1aa;
+    color: #6b6b70;
   }
 
-  .extra-details {
+  .extra-rows {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    margin-bottom: 8px;
+    margin-bottom: 10px;
   }
 
   .extra-row {
@@ -424,203 +354,165 @@
 
   .extra-label {
     font-size: 12px;
-    color: #a1a1aa;
+    color: #6b6b70;
   }
 
-  .extra-value {
+  .extra-val {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
     font-size: 12px;
-    color: #fafafa;
+    color: #d4d4d8;
     font-weight: 500;
   }
 
-  .extra-value.balance {
-    color: #22c55e;
+  .extra-val .dim {
+    color: #52525b;
   }
 
-  .extra-bar-container {
+  .extra-val.green {
+    color: #4ade80;
+  }
+
+  .extra-bar-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
   }
 
-  .extra-bar {
+  .extra-pct {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 36px;
+    text-align: right;
+    color: #a78bfa;
+  }
+
+  .extra-track {
     flex: 1;
-    height: 8px;
-    background-color: #3f3f46;
-    border-radius: 4px;
+    height: 6px;
+    background-color: #2a2a2e;
     overflow: hidden;
   }
 
-  .extra-bar-fill {
+  .extra-fill {
     height: 100%;
-    background-color: #a855f7;
-    border-radius: 4px;
-    transition: width 0.3s ease;
+    background-color: #a78bfa;
+    transition: width 0.4s ease-out;
   }
 
-  .extra-percent {
-    font-size: 12px;
-    font-weight: 600;
-    min-width: 40px;
-    text-align: right;
-    color: #a855f7;
-  }
-
-  .footer {
+  /* Footer */
+  .foot {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 12px 16px;
-    border-top: 1px solid #3f3f46;
-    background-color: #27272a;
+    padding: 12px 20px;
+    border-top: 1px solid #222225;
+    background: #19191c;
   }
 
-  .last-updated {
+  .updated {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
     font-size: 11px;
+    color: #52525b;
+  }
+
+  .foot-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .foot-btn {
+    padding: 5px 10px;
+    background: transparent;
+    border: 1px solid #2a2a2e;
     color: #71717a;
-  }
-
-  .footer-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .icon-button {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    background-color: transparent;
-    border: 1px solid #3f3f46;
-    border-radius: 6px;
-    color: #a1a1aa;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .icon-button:hover:not(:disabled) {
-    background-color: #3f3f46;
-    color: #fafafa;
-  }
-
-  .icon-button:disabled {
-    cursor: not-allowed;
-    opacity: 0.7;
-  }
-
-  .icon-button.spinning .refresh-icon {
-    animation: spin 0.8s linear infinite;
-  }
-
-  .refresh-icon {
-    font-size: 16px;
-    display: inline-block;
-  }
-
-  .quit-button {
-    padding: 6px 12px;
-    background-color: transparent;
-    border: 1px solid #3f3f46;
-    border-radius: 6px;
-    color: #a1a1aa;
+    font-family: inherit;
     font-size: 12px;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: color 0.15s, border-color 0.15s;
   }
 
-  .quit-button:hover {
-    background-color: #7f1d1d;
-    border-color: #991b1b;
-    color: #fafafa;
+  .foot-btn:hover:not(:disabled) {
+    color: #d4d4d8;
+    border-color: #3f3f46;
+  }
+
+  .foot-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .foot-btn.spin {
+    animation: spin 0.7s linear infinite;
+  }
+
+  .foot-btn.quit:hover {
+    color: #f87171;
+    border-color: #7f1d1d;
   }
 
   /* Light mode */
   @media (prefers-color-scheme: light) {
     :global(body) {
-      color: #18181b;
-      background-color: #ffffff;
-    }
-
-    .header {
-      border-bottom-color: #e4e4e7;
-    }
-
-    .header h1 {
-      color: #18181b;
-    }
-
-    .error {
-      background-color: #fee2e2;
-    }
-
-    .error-icon {
-      color: #ffffff;
-    }
-
-    .loading {
-      color: #71717a;
-    }
-
-    .loading-spinner {
-      border-color: #e4e4e7;
-      border-top-color: #71717a;
-    }
-
-    .not-logged-in {
-      background-color: #dbeafe;
-      color: #1e40af;
-    }
-
-    .extra-section {
-      border-bottom-color: #e4e4e7;
-    }
-
-    .section-title {
-      color: #18181b;
-    }
-
-    .reset-time {
-      color: #71717a;
-    }
-
-    .extra-label {
-      color: #71717a;
-    }
-
-    .extra-value {
-      color: #18181b;
-    }
-
-    .extra-bar {
-      background-color: #e4e4e7;
-    }
-
-    .footer {
-      border-top-color: #e4e4e7;
+      color: #3f3f46;
       background-color: #fafafa;
     }
 
-    .icon-button {
-      border-color: #e4e4e7;
-      color: #71717a;
-    }
-
-    .icon-button:hover:not(:disabled) {
-      background-color: #e4e4e7;
+    .brand {
       color: #18181b;
     }
 
-    .quit-button {
-      border-color: #e4e4e7;
-      color: #71717a;
+    .extra {
+      border-bottom-color: #eee;
     }
 
-    .quit-button:hover {
-      background-color: #fee2e2;
-      border-color: #fecaca;
-      color: #991b1b;
+    .extra-title {
+      color: #1a1a1a;
+    }
+
+    .extra-reset, .extra-label {
+      color: #999;
+    }
+
+    .extra-val {
+      color: #3f3f46;
+    }
+
+    .extra-val .dim {
+      color: #a1a1aa;
+    }
+
+    .extra-track {
+      background-color: #e0e0e0;
+    }
+
+    .foot {
+      border-top-color: #eee;
+      background: #f5f5f5;
+    }
+
+    .updated {
+      color: #a1a1aa;
+    }
+
+    .foot-btn {
+      border-color: #e0e0e0;
+      color: #a1a1aa;
+    }
+
+    .foot-btn:hover:not(:disabled) {
+      color: #3f3f46;
+      border-color: #d4d4d8;
+    }
+
+    .login-btn {
+      background: #18181b;
+      color: #fff;
+    }
+
+    .login-btn:hover {
+      background: #3f3f46;
     }
   }
 </style>

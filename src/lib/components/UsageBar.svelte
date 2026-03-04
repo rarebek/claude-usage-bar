@@ -9,53 +9,53 @@
   let { percent, color }: Props = $props();
 
   const colorMap = {
-    green: '#22c55e',
-    orange: '#f59e0b',
-    red: '#ef4444'
+    green: '#4ade80',
+    orange: '#fb923c',
+    red: '#f87171'
   };
 </script>
 
-<div class="usage-bar-container">
-  <div class="usage-bar">
+<div class="bar-row">
+  <span class="pct" style="color: {colorMap[color]};">{percent}%</span>
+  <div class="track">
     <div
-      class="usage-bar-fill"
+      class="fill"
       style="width: {Math.min(percent, 100)}%; background-color: {colorMap[color]};"
     ></div>
   </div>
-  <span class="usage-percent" style="color: {colorMap[color]};">{percent}%</span>
 </div>
 
 <style>
-  .usage-bar-container {
+  .bar-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
   }
 
-  .usage-bar {
+  .pct {
+    font-family: 'Consolas', 'SF Mono', 'Menlo', monospace;
+    font-size: 13px;
+    font-weight: 700;
+    min-width: 36px;
+    text-align: right;
+    letter-spacing: -0.5px;
+  }
+
+  .track {
     flex: 1;
-    height: 8px;
-    background-color: #3f3f46;
-    border-radius: 4px;
+    height: 6px;
+    background-color: #2a2a2e;
     overflow: hidden;
   }
 
-  .usage-bar-fill {
+  .fill {
     height: 100%;
-    border-radius: 4px;
-    transition: width 0.3s ease;
-  }
-
-  .usage-percent {
-    font-size: 12px;
-    font-weight: 600;
-    min-width: 40px;
-    text-align: right;
+    transition: width 0.4s ease-out;
   }
 
   @media (prefers-color-scheme: light) {
-    .usage-bar {
-      background-color: #e4e4e7;
+    .track {
+      background-color: #e0e0e0;
     }
   }
 </style>

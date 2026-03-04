@@ -5,8 +5,9 @@ use tauri::{
     webview::WebviewWindowBuilder,
     Emitter, Manager, Runtime,
 };
+use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[allow(dead_code)]
@@ -34,19 +35,124 @@ pub struct UsageData {
     pub error: Option<String>,
 }
 
-/// Get or create the persistent Claude session webview
+// --- Dynamic tray icon rendering ---
+
+static SYSTEM_FONT: OnceLock<FontVec> = OnceLock::new();
+
+fn load_system_font() -> Result<Vec<u8>, String> {
+    let candidates = if cfg!(target_os = "windows") {
+        vec![
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+        ]
+    } else if cfg!(target_os = "macos") {
+        vec![
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/Library/Fonts/Arial Bold.ttf",
+            "/Library/Fonts/Arial.ttf",
+        ]
+    } else {
+        vec![
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+    };
+
+    for path in candidates {
+        if let Ok(data) = std::fs::read(path) {
+            return Ok(data);
+        }
+    }
+    Err("No system font found".to_string())
+}
+
+fn get_font() -> Result<&'static FontVec, String> {
+    if let Some(font) = SYSTEM_FONT.get() {
+        return Ok(font);
+    }
+    let data = load_system_font()?;
+    let font = FontVec::try_from_vec(data).map_err(|_| "Failed to parse font".to_string())?;
+    // Another thread may have initialized it; that's fine, just return whichever won
+    let _ = SYSTEM_FONT.set(font);
+    SYSTEM_FONT.get().ok_or_else(|| "Font init failed".to_string())
+}
+
+fn render_tray_icon(text: &str, color: [u8; 3]) -> Result<Image<'static>, String> {
+    let font = get_font()?;
+    let size: u32 = 64;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+
+    // Scale font based on digit count
+    let font_size = match text.len() {
+        1 => 62.0,
+        2 => 56.0,
+        _ => 42.0,
+    };
+    let scale = PxScale::from(font_size);
+    let scaled = font.as_scaled(scale);
+
+    // Measure text width
+    let glyph_ids: Vec<_> = text.chars().map(|c| font.glyph_id(c)).collect();
+    let mut total_width = 0.0f32;
+    for (i, &gid) in glyph_ids.iter().enumerate() {
+        if i > 0 {
+            total_width += scaled.kern(glyph_ids[i - 1], gid);
+        }
+        total_width += scaled.h_advance(gid);
+    }
+
+    // Center text in icon
+    let x_start = ((size as f32 - total_width) / 2.0).max(0.0);
+    let ascent = scaled.ascent();
+    let descent = scaled.descent();
+    let y_pos = ((size as f32 - (ascent - descent)) / 2.0 + ascent).max(0.0);
+
+    // Render glyphs with anti-aliasing
+    let mut x = x_start;
+    for (i, &gid) in glyph_ids.iter().enumerate() {
+        if i > 0 {
+            x += scaled.kern(glyph_ids[i - 1], gid);
+        }
+        let glyph = gid.with_scale_and_position(scale, point(x, y_pos));
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|px, py, coverage| {
+                let ix = bounds.min.x as i32 + px as i32;
+                let iy = bounds.min.y as i32 + py as i32;
+                if ix >= 0 && iy >= 0 && (ix as u32) < size && (iy as u32) < size {
+                    let idx = ((iy as u32 * size + ix as u32) * 4) as usize;
+                    let alpha = (coverage * 255.0) as u8;
+                    // Blend: keep highest alpha
+                    if alpha > rgba[idx + 3] {
+                        rgba[idx] = color[0];
+                        rgba[idx + 1] = color[1];
+                        rgba[idx + 2] = color[2];
+                        rgba[idx + 3] = alpha;
+                    }
+                }
+            });
+        }
+        x += scaled.h_advance(gid);
+    }
+
+    Ok(Image::new_owned(rgba, size, size))
+}
+
+// --- Webview management ---
+
 fn get_or_create_claude_webview<R: Runtime>(
     app: &tauri::AppHandle<R>,
     url: &str,
 ) -> Result<tauri::WebviewWindow<R>, String> {
     if let Some(existing) = app.get_webview_window(CLAUDE_WEBVIEW_LABEL) {
-        // Navigate to the requested URL
         existing
             .eval(&format!("window.location.href = '{}';", url))
             .map_err(|e| format!("Failed to navigate: {}", e))?;
         Ok(existing)
     } else {
-        // Create new webview - hidden from dock/taskbar
         WebviewWindowBuilder::new(
             app,
             CLAUDE_WEBVIEW_LABEL,
@@ -66,13 +172,10 @@ fn get_or_create_claude_webview<R: Runtime>(
 async fn fetch_usage<R: Runtime>(app: tauri::AppHandle<R>) -> Result<UsageData, String> {
     let webview = get_or_create_claude_webview(&app, "https://claude.ai/settings/usage")?;
 
-    // Make sure it's hidden for fetching
     let _ = webview.hide();
 
-    // Wait for page to load
     tokio::time::sleep(Duration::from_secs(4)).await;
 
-    // Check if redirected to login page
     let url = webview.url().map_err(|e| format!("Failed to get URL: {}", e))?;
     let url_str = url.as_str();
 
@@ -84,8 +187,6 @@ async fn fetch_usage<R: Runtime>(app: tauri::AppHandle<R>) -> Result<UsageData, 
         });
     }
 
-    // Execute extraction script that stores result in URL hash
-    // (window.__TAURI__ is not available on external pages)
     let extraction_script = r#"
         (function() {
             function extractUsageData() {
@@ -178,14 +279,12 @@ async fn fetch_usage<R: Runtime>(app: tauri::AppHandle<R>) -> Result<UsageData, 
             }
 
             const extractedData = extractUsageData();
-            // Store result in URL hash so Rust can read it
             window.location.hash = 'TAURI_RESULT:' + encodeURIComponent(JSON.stringify(extractedData));
         })();
     "#;
 
     webview.eval(extraction_script).map_err(|e| format!("Failed to execute JS: {}", e))?;
 
-    // Poll for result in URL hash
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -196,7 +295,6 @@ async fn fetch_usage<R: Runtime>(app: tauri::AppHandle<R>) -> Result<UsageData, 
                 if let Ok(decoded) = urlencoding::decode(encoded) {
                     match serde_json::from_str::<UsageData>(&decoded) {
                         Ok(data) => {
-                            // Clear the hash
                             let _ = webview.eval("window.location.hash = '';");
                             return Ok(data);
                         }
@@ -216,41 +314,41 @@ async fn fetch_usage<R: Runtime>(app: tauri::AppHandle<R>) -> Result<UsageData, 
     Err("Timeout waiting for extraction result".to_string())
 }
 
+// --- Tray commands ---
+
 #[tauri::command]
 fn update_tray_label<R: Runtime>(app: tauri::AppHandle<R>, label: String) -> Result<(), String> {
     let tray = app.tray_by_id("main-tray").ok_or("Tray not found")?;
     tray.set_title(Some(&label)).map_err(|e| e.to_string())?;
+    tray.set_tooltip(Some(&format!("Claude: {}", label))).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-fn update_tray_icon<R: Runtime>(app: tauri::AppHandle<R>, color: String) -> Result<(), String> {
+fn update_tray_icon<R: Runtime>(app: tauri::AppHandle<R>, percent: i32, color: String) -> Result<(), String> {
     let tray = app.tray_by_id("main-tray").ok_or("Tray not found")?;
 
-    let icon_name = match color.as_str() {
-        "green" => "icons/tray-green.png",
-        "orange" => "icons/tray-orange.png",
-        "red" => "icons/tray-red.png",
-        _ => return Err(format!("Unknown color: {}", color)),
+    let rgb = match color.as_str() {
+        "green" => [74, 222, 128],   // #4ade80
+        "orange" => [251, 146, 60],  // #fb923c
+        "red" => [248, 113, 113],    // #f87171
+        _ => [212, 212, 216],
     };
 
-    let resource_path = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let icon_path = resource_path.join(icon_name);
-    let icon = Image::from_path(icon_path).map_err(|e| e.to_string())?;
+    let text = percent.to_string();
+    let icon = render_tray_icon(&text, rgb)?;
     tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
+
     Ok(())
 }
 
 #[tauri::command]
 async fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
-    // Use the same persistent webview for login (shares cookies!)
     let webview = get_or_create_claude_webview(&app, "https://claude.ai/login")?;
 
-    // Show the window for login
     webview.show().map_err(|e| format!("Failed to show window: {}", e))?;
     webview.set_focus().map_err(|e| format!("Failed to focus window: {}", e))?;
 
-    // Monitor for successful login (URL changes to claude.ai without /login)
     let app_handle = app.clone();
     tokio::spawn(async move {
         loop {
@@ -259,22 +357,18 @@ async fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), S
             if let Some(wv) = app_handle.get_webview_window(CLAUDE_WEBVIEW_LABEL) {
                 if let Ok(url) = wv.url() {
                     let url_str = url.as_str();
-                    // If we're on claude.ai but not on login page, login succeeded
                     if url_str.contains("claude.ai") && !url_str.contains("/login") && !url_str.contains("accounts.google") {
                         let _ = wv.hide();
-                        // Emit event to trigger refresh
                         if let Some(main_window) = app_handle.get_webview_window("main") {
                             let _ = main_window.emit("login-success", ());
                         }
                         break;
                     }
                 }
-                // Check if window is still visible (user might have closed it)
                 if !wv.is_visible().unwrap_or(false) {
                     break;
                 }
             } else {
-                // Webview was destroyed
                 break;
             }
         }
@@ -283,26 +377,33 @@ async fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), S
     Ok(())
 }
 
+// --- Window positioning ---
+
 fn show_window_at_tray<R: Runtime>(app: &tauri::AppHandle<R>, tray_x: f64, tray_y: f64, tray_width: f64, tray_height: f64) {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_visible().unwrap_or(false) {
             let _ = window.hide();
         } else {
-            // Get scale factor
             let scale_factor = window.scale_factor().unwrap_or(1.0);
 
-            // Convert physical to logical coordinates
             let tray_x_logical = tray_x / scale_factor;
             let tray_y_logical = tray_y / scale_factor;
             let tray_width_logical = tray_width / scale_factor;
             let tray_height_logical = tray_height / scale_factor;
 
-            // Window size
-            let window_width = 320.0;
+            let window_width = 400.0;
+            let window_height = window.outer_size().map(|s| s.height as f64 / scale_factor).unwrap_or(580.0);
 
-            // Position window centered below tray icon
+            let monitor = window.current_monitor().ok().flatten();
+            let screen_height = monitor.as_ref().map(|m| m.size().height as f64 / scale_factor).unwrap_or(1080.0);
+
             let pos_x = tray_x_logical + (tray_width_logical / 2.0) - (window_width / 2.0);
-            let pos_y = tray_y_logical + tray_height_logical + 5.0;
+
+            let pos_y = if tray_y_logical + tray_height_logical + window_height + 5.0 > screen_height {
+                tray_y_logical - window_height - 5.0
+            } else {
+                tray_y_logical + tray_height_logical + 5.0
+            };
 
             let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(pos_x, pos_y)));
             let _ = window.show();
@@ -310,6 +411,8 @@ fn show_window_at_tray<R: Runtime>(app: &tauri::AppHandle<R>, tray_x: f64, tray_
         }
     }
 }
+
+// --- App entry ---
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -323,22 +426,23 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            // Create context menu items
             let refresh_item = MenuItem::with_id(app, "refresh", "Refresh", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-
-            // Create menu
             let menu = Menu::with_items(app, &[&refresh_item, &quit_item])?;
 
-            // Load initial tray icon
-            let resource_path = app.path().resource_dir().expect("Failed to get resource dir");
-            let icon = Image::from_path(resource_path.join("icons/tray-green.png"))
-                .unwrap_or_else(|_| app.default_window_icon().unwrap().clone());
+            // Render initial "--" icon
+            let icon = render_tray_icon("--", [120, 120, 125])
+                .map(|img| img)
+                .unwrap_or_else(|_| {
+                    // Fallback to static icon
+                    let resource_path = app.path().resource_dir().expect("Failed to get resource dir");
+                    Image::from_path(resource_path.join("icons/tray-green.png"))
+                        .unwrap_or_else(|_| app.default_window_icon().unwrap().clone())
+                });
 
-            // Build the tray icon
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(icon)
-                .title("--%")
+                .tooltip("Claude Usage")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
@@ -363,7 +467,6 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        // Extract position and size from the rect (physical coordinates)
                         let (pos_x, pos_y) = match rect.position {
                             tauri::Position::Physical(p) => (p.x as f64, p.y as f64),
                             tauri::Position::Logical(p) => (p.x, p.y),
@@ -377,12 +480,10 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Store tray state
             app.manage(Mutex::new(TrayState {
                 tray_id: "main-tray".to_string(),
             }));
 
-            // Hide dock icon on macOS (menu bar app only)
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
